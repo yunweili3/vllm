@@ -903,9 +903,10 @@ def _is_xqa_head_dim_supported(head_dim: int) -> bool:
     return 16 <= head_dim <= 256 and head_dim % 16 == 0
 
 
-def _is_xqa_kv_cache_dtype_supported(cache_dtype: str) -> bool:
+def _is_trtllm_api_kv_cache_dtype_supported(cache_dtype: str) -> bool:
     # As of FlashInfer 0.7.6, XQA reads a 1-byte KV cache as e4m3 and any
-    # other dtype as the query's.
+    # other dtype as the query's, and trtllm-gen FMHA rejects an E5M2 K/V
+    # ("Unsupported K data type: E5M2").
     return cache_dtype != "fp8_e5m2"
 
 
@@ -1194,14 +1195,16 @@ class FlashInferMetadataBuilder(AttentionMetadataBuilder[FlashInferMetadata]):
             self.use_trtllm_decode_attention = False
             self.flashinfer_trtllm_api_decode_kernel = None
         if (
-            self.flashinfer_trtllm_api_decode_kernel == FlashInferDecodeKernel.XQA
-            and not _is_xqa_kv_cache_dtype_supported(self.cache_dtype)
+            self.flashinfer_trtllm_api_decode_kernel is not None
+            and not _is_trtllm_api_kv_cache_dtype_supported(self.cache_dtype)
         ):
             logger.warning_once(
-                "FlashInfer XQA decode cannot read a %s KV cache; reverting "
+                "FlashInfer %s decode cannot read a %s KV cache; reverting "
                 "to native FlashInfer decode. Use --kv-cache-dtype fp8 to "
-                "keep XQA decode.",
+                "keep %s decode.",
+                self.flashinfer_trtllm_api_decode_kernel.value,
                 self.cache_dtype,
+                self.flashinfer_trtllm_api_decode_kernel.value,
             )
             self.use_trtllm_decode_attention = False
             self.flashinfer_trtllm_api_decode_kernel = None
@@ -1401,9 +1404,10 @@ class FlashInferMetadataBuilder(AttentionMetadataBuilder[FlashInferMetadata]):
             # Architectures with only fa2 (e.g. SM89, SM120) cannot
             # consume FP8 queries, so keep the model dtype for Q there.
             # Queries are only ever quantized to e4m3.
-            if (
-                current_platform.is_device_capability(90) and cache_dtype != "fp8_e5m2"
-            ) or current_platform.is_device_capability_family(100):
+            if cache_dtype != "fp8_e5m2" and (
+                current_platform.is_device_capability(90)
+                or current_platform.is_device_capability_family(100)
+            ):
                 return FlashInferBackend.get_dtype_for_flashinfer(cache_dtype)
             return self.model_config.dtype
         if cache_dtype.startswith("nvfp4"):
@@ -1450,12 +1454,12 @@ class FlashInferMetadataBuilder(AttentionMetadataBuilder[FlashInferMetadata]):
                         and not current_platform.is_device_capability_family(120)
                     )
                     or not _is_xqa_head_dim_supported(kv_cache_spec.head_size)
-                    or (
-                        kv_cache_spec.kv_quant_mode != KVQuantMode.NONE
-                        and not _is_xqa_kv_cache_dtype_supported(
-                            vllm_config.cache_config.cache_dtype
-                        )
-                    )
+                )
+            )
+            and not (
+                kv_cache_spec.kv_quant_mode != KVQuantMode.NONE
+                and not _is_trtllm_api_kv_cache_dtype_supported(
+                    vllm_config.cache_config.cache_dtype
                 )
             )
         )
@@ -2449,6 +2453,8 @@ class FlashInferImpl(AttentionImpl):
         self.supports_quant_query_input = (
             self.supports_xqa_or_trtllm_gen_decode
             and is_quantized_kv_cache(self.kv_cache_dtype)
+            # Queries are only quantized to e4m3.
+            and self.kv_cache_dtype != "fp8_e5m2"
             and current_platform.is_device_capability_family(100)
             and vllm_config is not None
             and not vllm_config.attention_config.disable_flashinfer_q_quantization

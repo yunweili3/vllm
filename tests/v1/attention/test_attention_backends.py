@@ -1039,12 +1039,14 @@ def test_flashinfer_bf16_query_ignores_q_scale(
     AttentionBackendEnum.FLASHINFER not in BACKENDS_TO_TEST
     or not (
         current_platform.is_device_capability(90)
+        or current_platform.is_device_capability_family(100)
         or current_platform.is_device_capability_family(120)
     ),
-    reason="FlashInfer selects XQA decode only on SM90 and SM12x.",
+    reason="FlashInfer selects XQA / trtllm-gen decode only on SM90, SM10x, SM12x.",
 )
 def test_flashinfer_fp8_e5m2_decodes_natively(default_vllm_config):
-    """XQA cannot read an e5m2 KV cache, so FlashInfer must decode it natively."""
+    """XQA and trtllm-gen cannot read an e5m2 KV cache, so FlashInfer must
+    decode it natively."""
     from vllm.v1.attention.backends.flashinfer import FlashInferMetadataBuilder
 
     def causal_mask_mod(b, h, q_idx, kv_idx, *, context_len):
