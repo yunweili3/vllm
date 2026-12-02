@@ -1603,6 +1603,31 @@ class VllmConfig:
                 )
         logger.info_once("Resolved Engram configuration: %s", str(self.engram_config))
 
+    def _reject_non_bf16_deepep(self) -> None:
+        """Reject DeepEP all2all for a model whose activations are not BF16.
+
+        DeepEP dispatches and combines BF16 tokens only: low-latency dispatch
+        asserts `x.scalar_type() == torch::kBFloat16`, and the high-throughput
+        and v2 combines require a BF16 expert output.
+        """
+        backend = self.parallel_config.all2all_backend
+        if (
+            self.model_config is None
+            or not self.model_config.is_moe
+            or not self.parallel_config.enable_expert_parallel
+            or not self.parallel_config.use_all2all
+            or backend
+            not in ("deepep_high_throughput", "deepep_low_latency", "deepep_v2")
+            or self.model_config.dtype == torch.bfloat16
+        ):
+            return
+        model_dtype = str(self.model_config.dtype).removeprefix("torch.")
+        raise ValueError(
+            f'all2all_backend="{backend}" requires bfloat16 activations, but '
+            f'dtype="{model_dtype}". Use `--dtype bfloat16` or another '
+            "`--all2all-backend`."
+        )
+
     def _reject_mismatched_float_kv_cache(self) -> None:
         """Reject an explicit float16/bfloat16 KV dtype that differs from the model."""
         cache_dtype = self.cache_config.cache_dtype
@@ -1671,6 +1696,7 @@ class VllmConfig:
         self._limit_max_model_len_to_draft()
         self.try_verify_and_update_config()
         self._reject_mismatched_float_kv_cache()
+        self._reject_non_bf16_deepep()
         self._resolve_and_verify_engram_config()
 
         self._check_supports_watermarking()

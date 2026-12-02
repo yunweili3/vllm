@@ -6190,3 +6190,29 @@ def test_dcp_model_config_gqa_validation(
             model.verify_with_parallel_config(parallel)
         return
     model.verify_with_parallel_config(parallel)
+
+
+@pytest.mark.parametrize(
+    "backend", ["deepep_low_latency", "deepep_high_throughput", "deepep_v2"]
+)
+def test_deepep_all2all_rejects_float16(backend):
+    """DeepEP moves BF16 tokens only, so a float16 MoE model used to start and
+    then crash at the first dispatch / combine."""
+    parallel_config = _parallel_config(
+        all2all_backend=backend, enable_expert_parallel=True, data_parallel_size=2
+    )
+    with pytest.raises(ValueError, match="requires bfloat16 activations"):
+        VllmConfig(
+            model_config=ModelConfig(
+                "mistralai/Mixtral-8x7B-Instruct-v0.1", dtype="float16"
+            ),
+            parallel_config=parallel_config,
+        )
+
+    config = VllmConfig(
+        model_config=ModelConfig(
+            "mistralai/Mixtral-8x7B-Instruct-v0.1", dtype="bfloat16"
+        ),
+        parallel_config=parallel_config,
+    )
+    assert config.parallel_config.all2all_backend == backend
